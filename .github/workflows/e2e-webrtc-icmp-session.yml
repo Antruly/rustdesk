@@ -1,0 +1,81 @@
+# Throwaway: a real RustDesk session over WebRTC on one windows-2022 runner, with the build that
+# has webrtc at rustdesk-org/webrtc#2 (#17606). The rendezvous server's address and key are handed
+# over encrypted to a key pair made in this job, and masked. Nothing is signed or published.
+name: webrtc ICMP session smoke
+
+on:
+  push:
+    branches: [e2e/webrtc-icmp]
+    paths: [e2e/webrtc-icmp/RUN]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  session:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: Download the build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(head -1 e2e/webrtc-icmp/RUN)
+          gh run download "$run" -R "$GITHUB_REPOSITORY" -n rustdesk-windows-x86_64-pr -D build
+          ls build | head -20
+
+      - name: Key pair for the handoff
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/hs"
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$RUNNER_TEMP/hs/priv.pem"
+          openssl pkey -in "$RUNNER_TEMP/hs/priv.pem" -pubout -out pub.pem
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: handoff-pubkey
+          path: pub.pem
+          retention-days: 1
+
+      - name: Receive the server
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          f="e2e/webrtc-icmp/secret-${GITHUB_RUN_ID}.b64"
+          for i in $(seq 1 540); do
+            if gh api "repos/$GITHUB_REPOSITORY/contents/$f?ref=e2e/webrtc-icmp" --jq .content > "$RUNNER_TEMP/hs/enc.b64" 2>/dev/null \
+              && test -s "$RUNNER_TEMP/hs/enc.b64"; then
+              break
+            fi
+            sleep 10
+          done
+          test -s "$RUNNER_TEMP/hs/enc.b64"
+          tr -d '\n' < "$RUNNER_TEMP/hs/enc.b64" | base64 -d | tr -d '\n' | base64 -d > "$RUNNER_TEMP/hs/enc.bin"
+          openssl pkeyutl -decrypt -inkey "$RUNNER_TEMP/hs/priv.pem" -pkeyopt rsa_padding_mode:oaep \
+            -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 \
+            -in "$RUNNER_TEMP/hs/enc.bin" -out "$RUNNER_TEMP/hs/plain"
+          test "$(wc -l < "$RUNNER_TEMP/hs/plain")" -eq 2
+          ip=$(sed -n 1p "$RUNNER_TEMP/hs/plain")
+          key=$(sed -n 2p "$RUNNER_TEMP/hs/plain")
+          echo "::add-mask::$ip"
+          echo "::add-mask::$key"
+          { echo "RD_SERVER_IP=$ip"; echo "RD_SERVER_KEY=$key"; } >> "$GITHUB_ENV"
+          rm -f "$RUNNER_TEMP/hs/plain"
+
+      - name: Session
+        run: .\e2e\webrtc-icmp\session.ps1 -Rounds 3
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: session-logs-redacted
+          path: ${{ runner.temp }}/logs-out
+          if-no-files-found: ignore
+          retention-days: 3
