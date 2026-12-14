@@ -1,0 +1,16 @@
+[package]
+name = "ice-icmp-probe"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Not part of the RustDesk workspace.
+[workspace]
+
+[dependencies]
+# REV is rewritten per variant by the workflow: base = the rev RustDesk pins, pr = rustdesk-org/webrtc#2.
+webrtc-ice = { git = "https://github.com/rustdesk-org/webrtc", rev = "REV" }
+webrtc-util = { git = "https://github.com/rustdesk-org/webrtc", rev = "REV", default-features = false, features = ["conn"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+env_logger = "0.11"
+log = "0.4"

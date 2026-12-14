@@ -1,0 +1,70 @@
+# Throwaway: ICE-level A/B for rustdesk-org/webrtc#2 (rustdesk/rustdesk#17606).
+# base = the webrtc rev RustDesk pins today, pr = the PR head. Nothing is signed or published.
+name: webrtc ICMP ICE probe
+
+on:
+  push:
+    branches: [e2e/webrtc-icmp]
+    paths:
+      - e2e/webrtc-icmp/ice-probe/**
+      - .github/workflows/e2e-webrtc-icmp-ice.yml
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+        variant: [base, pr]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: e2e/webrtc-icmp/ice-probe
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: Pin the webrtc rev for this variant
+        run: |
+          case "${{ matrix.variant }}" in
+            base) rev=49c89bd8d30e6e62e4c1a96cee38fdc11f79ef63 ;;
+            pr) rev=e4e17990ea8342192d7164d3a8cadc48ef083d5b ;;
+          esac
+          sed -i "s/rev = \"REV\"/rev = \"$rev\"/" Cargo.toml
+          cp "Cargo.lock.${{ matrix.variant }}" Cargo.lock
+          grep -q "$rev" Cargo.lock
+
+      - name: Build
+        run: |
+          rustc --version
+          cargo build --locked --release
+
+      - name: Run
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          ./target/release/ice-icmp-probe 10 > out.txt 2> agent.log
+          ignored=$(grep -c 'ignoring ICMP error' agent.log || true)
+          cat out.txt
+          echo "ICMP errors the agent logged as ignored: $ignored"
+          {
+            echo "### ${{ matrix.os }} / ${{ matrix.variant }}"
+            echo '```'
+            grep -v '^host candidate' out.txt
+            echo "ICMP errors the agent logged as ignored: $ignored"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: ice-probe-${{ matrix.os }}-${{ matrix.variant }}
+          path: |
+            e2e/webrtc-icmp/ice-probe/out.txt
+            e2e/webrtc-icmp/ice-probe/agent.log
+          retention-days: 7
