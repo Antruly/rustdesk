@@ -48,14 +48,15 @@ jobs:
         env:
           VARIANT: ${{ matrix.variant }}
         run: |
-          ./target/release/ice-icmp-probe 10 > out.txt 2> agent.log
+          ./target/release/ice-icmp-probe 5 > out.txt 2> agent.log
           ignored=$(grep -c 'ignoring ICMP error' agent.log || true)
           cat out.txt
           echo "ICMP errors the agent logged as ignored: $ignored"
           {
             echo "### ${{ matrix.os }} / ${{ matrix.variant }}"
             echo '```'
-            grep -v '^host candidate' out.txt
+            grep -v "^host candidate" out.txt
+            grep -E "bogus remote|selected pair|\] pair " agent.log | sed -E "s/^\[[^]]*\] *//"
             echo "ICMP errors the agent logged as ignored: $ignored"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

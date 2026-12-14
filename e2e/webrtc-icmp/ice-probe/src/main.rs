@@ -76,6 +76,61 @@ fn os_probe(ip: IpAddr) -> Result<(), BoxErr> {
     Ok(())
 }
 
+async fn print_pairs(agent: &Agent) {
+    let mut names = std::collections::HashMap::new();
+    for c in agent
+        .get_local_candidates_stats()
+        .await
+        .into_iter()
+        .chain(agent.get_remote_candidates_stats().await)
+    {
+        names.insert(c.id.clone(), format!("{}:{}", c.ip, c.port));
+    }
+    for p in agent.get_candidate_pairs_stats().await {
+        log::info!(
+            "[device] pair {} -> {} state={} nominated={}",
+            names.get(&p.local_candidate_id).map_or("?", |s| s.as_str()),
+            names.get(&p.remote_candidate_id).map_or("?", |s| s.as_str()),
+            p.state,
+            p.nominated
+        );
+    }
+}
+
+/// The same check through tokio, which the agent reads with, and what a datagram arriving after
+/// the ICMP error gets.
+async fn tokio_probe(ip: IpAddr) -> Result<(), BoxErr> {
+    let s = tokio::net::UdpSocket::bind((ip, 0)).await?;
+    let port = closed_port(ip)?;
+    let mut buf = [0u8; 64];
+    s.send_to(b"probe", (ip, port)).await?;
+    match timeout(Duration::from_millis(500), s.recv_from(&mut buf)).await {
+        Ok(Ok((n, from))) => println!("TOKIO: recv returned {n} bytes from {from}"),
+        Ok(Err(e)) => println!(
+            "TOKIO: recv after a send to a closed port -> kind={:?} os_error={:?}",
+            e.kind(),
+            e.raw_os_error()
+        ),
+        Err(_) => println!("TOKIO: recv after a send to a closed port -> nothing within 500 ms"),
+    }
+    let other = tokio::net::UdpSocket::bind((ip, 0)).await?;
+    s.send_to(b"probe", (ip, port)).await?;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    other.send_to(b"hello", s.local_addr()?).await?;
+    for i in 0..2 {
+        match timeout(Duration::from_millis(500), s.recv_from(&mut buf)).await {
+            Ok(Ok((n, from))) => println!("TOKIO: closed-port send, then a datagram: recv #{i} -> {n} bytes from {from}"),
+            Ok(Err(e)) => println!(
+                "TOKIO: closed-port send, then a datagram: recv #{i} -> kind={:?} os_error={:?}",
+                e.kind(),
+                e.raw_os_error()
+            ),
+            Err(_) => println!("TOKIO: closed-port send, then a datagram: recv #{i} -> nothing within 500 ms"),
+        }
+    }
+    Ok(())
+}
+
 struct Outcome {
     connected: bool,
     data: bool,
@@ -92,13 +147,29 @@ async fn attempt(bogus_first: bool) -> Result<Outcome, BoxErr> {
     let (d_ufrag, d_pwd) = device.get_local_user_credentials().await;
     let (c_ufrag, c_pwd) = controller.get_local_user_credentials().await;
 
+    device.on_selected_candidate_pair_change(Box::new(|l, r| {
+        log::info!(
+            "[device] selected pair {}:{} -> {}:{}",
+            l.address(),
+            l.port(),
+            r.address(),
+            r.port()
+        );
+        Box::pin(async {})
+    }));
+
     if bogus_first {
-        let ip: IpAddr = controller_cands[0].address().parse()?;
-        let port = closed_port(ip)?;
-        let c: Cand = Arc::new(unmarshal_candidate(&format!(
-            "bogus 1 udp 2130706431 {ip} {port} typ host"
-        ))?);
-        device.add_remote_candidate(&c)?;
+        let mut ips: Vec<String> = controller_cands.iter().map(|c| c.address()).collect();
+        ips.sort();
+        ips.dedup();
+        for (i, ip) in ips.iter().enumerate() {
+            let port = closed_port(ip.parse()?)?;
+            let c: Cand = Arc::new(unmarshal_candidate(&format!(
+                "bogus{i} 1 udp 2130706431 {ip} {port} typ host"
+            ))?);
+            log::info!("[device] bogus remote candidate {ip}:{port}");
+            device.add_remote_candidate(&c)?;
+        }
     }
 
     let (d_cancel_tx, d_cancel_rx) = mpsc::channel(1);
@@ -153,6 +224,7 @@ async fn attempt(bogus_first: bool) -> Result<Outcome, BoxErr> {
             note: "timed out after 15 s".to_owned(),
         },
     };
+    print_pairs(&device).await;
     let _ = d_cancel_tx.try_send(());
     let _ = c_cancel_tx.try_send(());
     let _ = device.close().await;
@@ -163,7 +235,7 @@ async fn attempt(bogus_first: bool) -> Result<Outcome, BoxErr> {
 #[tokio::main]
 async fn main() -> Result<(), BoxErr> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(
-        "warn,webrtc_ice::agent::agent_internal=debug,ice_icmp_probe=info",
+        "warn,webrtc_ice::agent=trace,ice_icmp_probe=info",
     ))
     .init();
     let runs: usize = std::env::args()
@@ -179,6 +251,7 @@ async fn main() -> Result<(), BoxErr> {
     let _ = agent.close().await;
     if let Some(c) = cands.first() {
         os_probe(c.address().parse()?)?;
+        tokio_probe(c.address().parse()?).await?;
     }
 
     for bogus_first in [false, true] {

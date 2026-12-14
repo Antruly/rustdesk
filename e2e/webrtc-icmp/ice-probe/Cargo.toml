@@ -11,6 +11,6 @@ publish = false
 # REV is rewritten per variant by the workflow: base = the rev RustDesk pins, pr = rustdesk-org/webrtc#2.
 webrtc-ice = { git = "https://github.com/rustdesk-org/webrtc", rev = "REV" }
 webrtc-util = { git = "https://github.com/rustdesk-org/webrtc", rev = "REV", default-features = false, features = ["conn"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
 env_logger = "0.11"
 log = "0.4"
